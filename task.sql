@@ -30,6 +30,87 @@ AND e.id NOT IN (
 GROUP BY p.id, p.name;
 
 
+-- Question 3 Alternative Attempts:
+
+-- Find projects and their employees
+SELECT p.id, p.name, e.id, e.first_name
+from project p
+LEFT JOIN map_project_employee m
+ON p.id = m.fk_project_id
+LEFT JOIN employee e
+ON m.fk_employee_id = e.id
+
+
+-- Find employees who are not managers
+SELECT fk_manager_id from employee
+WHERE fk_manager_id IS NOT NULL
+
+-- Appraoch - using subquery above^
+
+-- Approach - using CTE but uses a subquery
+WITH managers AS(
+    SELECT fk_manager_id from employee
+    where fk_manager_id is NOT NULL
+) SELECT p.id, p.name, COUNT(e.id) AS count
+FROM project p LEFT JOIN map_project_employee m
+ON p.id = m.fk_project_id
+LEFT JOIN employee e
+ON m.fk_employee_id = e.id
+AND e.id NOT IN (SELECT fk_manager_id from managers)
+GROUP BY p.id, p.name;
+
+
+-- Approach - self join
+
+-- e1 - manager
+-- e2 - employee
+
+-- e1.id = e2.fk_manager_id
+-- We can get all the employees with their mentees
+-- e1 (manager)  e2 (employee)
+
+-- If an employee is not a manager of any, then their mentee column will be NULL
+-- i.e. e2.id will be NULL for that employee
+
+-- Find out employees who are not managers
+SELECT e1.id, e1.first_name from employee e1 
+LEFT JOIN employee e2
+ON e1.id = e2.fk_manager_id
+WHERE e2.fk_manager_id IS NULL;
+
+
+-- Using the appraoch to count disntict employees who are not managers
+-- DISTINCT because when I self join, the e1 table can have multiple entireis of the same manager with different mentees
+SELECT p.id, p.name, COUNT(DISTINCT e.id) FILTER(
+    WHERE e2.id is NULL
+) AS count
+FROM project p
+LEFT JOIN map_project_employee m
+ON p.id = m.fk_project_id
+LEFT JOIN employee e
+ON m.fk_employee_id = e.id
+LEFT JOIN employee e2
+ON e.id = e2.fk_manager_id
+GROUP BY p.id, p.name;
+
+
+
+-- Another way
+SELECT p.id, p.name, COUNT(e.id) FILTER(
+    WHERE NOT EXISTS(
+        SELECT 1
+        FROM employee e2
+        WHERE e.id = e2.fk_manager_id
+    )
+) AS count
+FROM project p
+LEFT JOIN map_project_employee m
+ON p.id = m.fk_project_id
+LEFT JOIN employee e
+ON m.fk_employee_id = e.id
+GROUP BY p.id, p.name;
+
+
 -- Question 4
 SELECT e.id, 
 CONCAT(e.first_name, ' ', e.last_name) AS name,
@@ -50,6 +131,28 @@ INNER JOIN (
 ) AS max_tasks
 ON pt.fk_employee_id = max_tasks.fk_employee_id
 AND (pt.end_date-pt.start_date) = max_tasks.max_duration
+GROUP BY e.id, e.first_name, e.last_name;
+
+
+-- Alternative Attempt, saw that we could do using PARTITION BY
+WITH task_duration AS (
+SELECT pt.id, pt.fk_employee_id, pt.task_name,
+pt.end_date - pt.start_date as duration,
+MAX(pt.end_date - pt.start_date) OVER (PARTITION BY fk.employee_id) AS max_duration
+ FROM project_task pt
+)
+SELECT e.id, 
+CONCAT(e.first_name, ' ', e.last_name) AS name,
+JSON_AGG(
+    JSON_BUILD_OBJECT(
+        'id', td.id,
+        'taks_name', td.task_name,
+        'duration', td.end_date-pt.start_date
+    )
+) AS tasks
+FROm employee e
+INNER JOIN task_durations td ON e.id = td.fk_employee_id
+WHERE td.duration = td.max_duration
 GROUP BY e.id, e.first_name, e.last_name;
 
 
@@ -101,15 +204,36 @@ JSON_AGG(
     )
 ) AS tasks
 FROM employee e
-LEFT JOIN project_task pt
+JOIN project_task pt
 ON e.id = pt.fk_employee_id
 WHERE NOT EXISTS (
     SELECT 1
     from map_project_employee m
     where m.fk_project_id = pt.fk_project_id
     AND m.fk_employee_id = pt.fk_employee_id
-) and pt.id is not NULL
+)
 GROUP BY e.id, e.first_name;
+
+
+
+-- Alternative without subquery using join
+SELECT e.id, e.first_name,
+JSON_AGG(
+    JSON_BUILD_OBJECT(
+        'id', pt.id,
+        'name', pt.task_name,
+        'status', pt.status
+    )
+) AS tasks
+FROM employee e
+JOIN project_task pt
+ON e.id = pt.fk_employee_id
+LEFT JOIN map_project_employee m
+ON pt.fk_project_id = m.fk_project_id
+AND pt.fk_employee_id = m.fk_employee_id
+WHERE m.id is NULL
+GROUP BY e.id, e.first_name;
+
 
 
 
@@ -118,7 +242,7 @@ WITH project_counts AS (
     SELECT p.status AS status,
 COUNT(p.id) AS project_count
 FROM project p
-GROUP BY p.status;
+GROUP BY p.status
 ),
 task_counts AS (
     SELECT pt.status AS status,
@@ -133,6 +257,26 @@ COALESCE(tc.task_count, 0) AS task_count
 FROM project_counts pc
 FULL OUTER JOIN task_counts tc 
 ON pc.status = tc.status
+
+
+-- Alternative without the need of CTE
+SELECT status,
+SUM(project_count) AS project_count
+SUM(task_count) AS task_count
+FROM (
+    SELECT p.status,
+    COUNT(p.id) AS project_count,
+    0 AS task_count
+    FROM project p
+    GROUP BY p.status
+    UNION ALL
+    SELECT pt.status,
+    0 AS project_count,
+    COUNT(pt.id) AS task_count
+    FROM project_task pt
+    GROUP BY pt.status
+) AS combined_count
+GROUP BY status;
 
 
 
@@ -185,7 +329,6 @@ SELECT JSON_AGG(
 FROM project p;
 
 
-
 -- Question 12
 SELECT p.id, e.id, 
 COUNT(pt.id) AS total_tasks,
@@ -217,7 +360,7 @@ ARRAY_AGG(pt.id) FILTER(
     WHERE pt.end_date - pt.start_date <= 7
 ) AS week_long_tasks,
 ARRAY_AGG(pt.id) FILTER(
-    WHERE pt.end_date - pt.start_date >= 7
+    WHERE pt.end_date - pt.start_date > 7
     AND pt.end_date - pt.start_date <= 30
 ) AS month_long_tasks
 FROM project p
@@ -232,7 +375,7 @@ COALESCE(SUM(pt.story_points) FILTER(
     WHERE pt.end_date - pt.start_date <= 7
 ), 0) AS week_long_story_points,
 COALESCE(SUM(pt.story_points) FILTER(
-    WHERE pt.end_date - pt.start_date >= 7
+    WHERE pt.end_date - pt.start_date > 7
     AND pt.end_date - pt.start_date <= 30
 ), 0) AS month_long_story_points
 FROM project p
@@ -263,7 +406,7 @@ WITH input_data AS (
             {"id":"50","managerId":"6","firstName":"Danny","lastName":"Boyle"},
             {"id":"49","email":"yourmail12@europa.eu"}
         ]'::jsonb
-    ) AS x(data). -- x table name, data column name for the row separated
+    ) AS x(data) -- x table name, data column name for the row separated
 )
 UPDATE employee
 SET first_name = CASE
